@@ -281,6 +281,22 @@ def make_app() -> Flask:
             _log.warn(account["name"], "Invalid signature — rejecting payload")
             abort(401)
 
+        # Publish separately so mixed callbacks also follow the inbound path.
+        receipts = []
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                if str(value.get("metadata", {}).get("phone_number_id")) != str(phone_number_id):
+                    continue
+                for event in value.get("statuses", []):
+                    if event.get("id") and event.get("status") in ("sent", "delivered", "read", "failed"):
+                        receipts.append({k: event.get(k) for k in ("id", "status", "timestamp")})
+        if receipts:
+            if not _send_to_topic({"account": account["name"], "phone_number_id": phone_number_id,
+                                   "statuses": receipts}):
+                return jsonify({"status": "retry"}), 503
+            _log.info(account["name"], f"Forwarded {len(receipts)} WhatsApp receipts")
+
         msgs = wa_parser.parse_payload(data)
         if not msgs:
             return jsonify({"status": "ok"}), 200
